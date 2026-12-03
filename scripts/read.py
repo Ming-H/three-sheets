@@ -238,6 +238,32 @@ def build_calc(doc: dict) -> dict:
     inc_a = incremental_analysis(bal)
     npc_r = ratio(latest_cf.get("operate_cash_net"), latest_inc.get("netprofit"))
     capex_r = ratio(latest_cf.get("capex_cash"), latest_cf.get("operate_cash_net"))
+
+    # ── 进阶五指标(2026-12-03 吸收自同花顺综合能力表;简化口径,零额外调用) ──
+    labels4 = sorted(inc_q.keys(), reverse=True)[:4]
+    ttm_rev = round(sum(inc_q[lb]["revenue"] or 0 for lb in labels4), 2)
+    ttm_cost = round(sum(inc_q[lb]["operate_cost"] or 0 for lb in labels4), 2)
+    ttm_deduct = round(sum(inc_q[lb]["deduct_netprofit"] or 0 for lb in labels4), 2)
+    b0 = bal[0]
+    days = lambda bal_val, base: round(360 * bal_val / base, 1) if bal_val and base else None
+    inv_days = days(b0.get("inventory"), ttm_cost)
+    rece_days = days(b0.get("accounts_rece"), ttm_rev)
+    pay_days = days(b0.get("notes_accounts_payable"), ttm_cost)
+    ccc = round(inv_days + rece_days - pay_days, 1) if None not in (inv_days, rece_days, pay_days) else None
+    total_profit, fin_exp = latest_inc.get("total_profit"), latest_inc.get("finance_expense")
+    int_paid = latest_inc.get("interest_expense") or 0
+    ebit = round((total_profit or 0) + (fin_exp or 0), 2)
+    tax_rate = ratio(latest_inc.get("income_tax"), total_profit)
+    int_debt_now = round(((b0.get("short_loan") or 0) + (b0.get("noncurrent_liab_1y") or 0) + (b0.get("long_loan") or 0)), 2)
+    capital_base = round(int_debt_now + (b0.get("parent_equity") or 0), 2) or None
+    advanced = {
+        "deduct_roe_simple_pct": ratio(ttm_deduct, b0.get("parent_equity"), pct=True),  # 扣非ROE(期末权益简化口径)
+        "roic_pct": ratio(round(ebit * (1 - (tax_rate / 100 if tax_rate else 0)), 2), capital_base, pct=True) if capital_base else None,
+        "ccc_days": ccc,  # 简化CCC=存货+应收-应付周转天数(TTM口径);负值=下游垫资运营
+        "fcf_yi": sub(latest_cf.get("operate_cash_net"), latest_cf.get("capex_cash")),  # 自由现金流=经营净额-资本开支
+        "interest_cover": round(ebit / fin_exp, 2) if fin_exp else None,  # 已获利息倍数=EBIT/财务费用
+        "_note": "CCC/ROIC/扣非ROE 为简化口径,与同花顺综合能力表存在加权/平均余额口径差",
+    }
     return {
         "meta": doc["meta"],
         "latest": {
@@ -270,6 +296,7 @@ def build_calc(doc: dict) -> dict:
             "incremental": inc_a,
             "placement_events": placement_detect(bal),
         },
+        "advanced": advanced,
         "stress_decompress": stress_decompress(
             bal, npc_r, latest_cf.get("operate_cash_net"), inc_a),
         "phase": phase_typing(capex_r, inc_a),
@@ -356,6 +383,14 @@ def card_markdown(c: dict) -> str:
         lines += [f"- **分型:{ph['phase']}** | 资本开支/经营净额 {fmt(ph['capex_vs_ocf'],'×',2)} | "
                   f"增量资金去向:产能 {fmt(ph['increment_to_capacity'])} vs 应收 {fmt(ph['increment_to_receivable'])}",
                   f"  - 投入期价值=未来产能释放(验收点:转固后毛利率+订单);收获期价值=当期兑现(验证点:增速持续性)", ""]
+    a = c.get("advanced") or {}
+    if a:
+        ccc_v = a.get("ccc_days")
+        ccc_tag = "→ 负值=下游给你垫资运营(产业链统治力)" if (ccc_v is not None and ccc_v < 0) else ""
+        lines += [f"- **进阶**:扣非ROE(简化) {fmt(a.get('deduct_roe_simple_pct'),'%',1)} | ROIC {fmt(a.get('roic_pct'),'%',1)} | "
+                  f"**CCC {fmt(ccc_v,'天',1)}**(简化口径,看正负方向) {ccc_tag}",
+                  f"  自由现金流 {fmt(a.get('fcf_yi'))} | 已获利息倍数 {fmt(a.get('interest_cover'),'×',2)}"
+                  f"(FCF 投入期为负=常态,看收敛;利息倍数>3 安全)", ""]
 
     t = c["techniques"]
     if t["placement_events"]:
