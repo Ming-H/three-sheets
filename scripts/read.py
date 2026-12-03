@@ -154,7 +154,7 @@ def incremental_analysis(bal_rows: list) -> dict:
         "equity_side": {"利润与储备": sub(new.get("unassign_profit"), old.get("unassign_profit")),
                         "资本公积": sub(new.get("capital_reserve"), old.get("capital_reserve")),
                         "股本": sub(new.get("share_capital"), old.get("share_capital"))},
-        "liab_increment_int_debt_pct": ratio(d_int, d_liab, pct=True) if d_liab else None,
+        "liab_increment_int_debt_pct": ratio(d_int, d_liab, pct=True) if d_liab and d_liab > 0 else None,
     }
 
 
@@ -173,6 +173,54 @@ def placement_detect(bal_rows: list) -> list:
     return events
 
 
+def stress_decompress(bal: list, npc_ratio, operate_net, incremental: dict) -> dict:
+    """难看解压器:现金覆盖<1×或资产负债率>70%时,用三证据判定难看性质(SKILL.md §四)。
+    e1 造血=累计经营净额>0且净现比>1;e2 需求拉动=合同负债年内上升;e3 产业链输血=负债增量有息占比<50%。"""
+    if not bal:
+        return {}
+    b0 = bal[0]
+    cover = ratio(b0.get("monetary_funds"),
+                  (b0.get("short_loan") or 0) + (b0.get("noncurrent_liab_1y") or 0) or None)
+    dar = ratio(b0.get("total_liabilities"), b0.get("total_assets"), pct=True)
+    triggered = (cover is not None and cover < 1) or (dar is not None and dar > 70)
+    if not triggered:
+        return {"triggered": False}
+    annual = [r for r in bal[1:] if r["period"].endswith("-12-31")]
+    old = annual[0] if annual else bal[-1]
+    cl_delta = sub(b0.get("contract_liab"), old.get("contract_liab"))
+    int_pct = incremental.get("liab_increment_int_debt_pct") if (incremental.get("delta_liabilities") or 0) > 0 else None
+    e1 = (operate_net is not None and operate_net > 0) and (npc_ratio is not None and npc_ratio > 1)
+    e2 = cl_delta is not None and cl_delta > 0
+    e3 = int_pct is not None and int_pct < 50
+    n_ok = sum([e1, e2, e3])
+    kind = "扩张性难看" if n_ok == 3 else ("衰退性难看" if n_ok <= 1 else "混合/待证")
+    return {
+        "triggered": True, "kind": kind, "evidence": {
+            "造血(经营净额>0且净现比>1)": e1,
+            "需求拉动(合同负债年内上升)": e2,
+            "产业链输血(负债增量有息占比<50%)": e3,
+        }, "contract_liab_delta": cl_delta, "verdict_note":
+            "三证齐备=为未来难看(产能弹性);≤1证=为生存难看" if triggered else "",
+    }
+
+
+def phase_typing(capex_vs_ocf, incremental: dict) -> dict:
+    """投入期/收获期分型:资本开支/经营净额 × 钱去哪了(增量资产:产能 vs 应收)。"""
+    a = incremental.get("asset_side_top") or {}
+    to_capacity = round((a.get("cip") or 0) + (a.get("fixed_asset") or 0), 2)
+    to_rece = round(a.get("accounts_rece") or 0, 2)
+    if capex_vs_ocf is not None and capex_vs_ocf > 1:
+        phase = "投入期(钱→产能)" if to_capacity > to_rece else "垫资续命期(钱→应收)"
+    elif capex_vs_ocf is not None and capex_vs_ocf > 0.5:
+        phase = "收获期+中期扩产"
+    else:
+        phase = "收获期(当期兑现)"
+    return {
+        "phase": phase, "capex_vs_ocf": capex_vs_ocf,
+        "increment_to_capacity": to_capacity, "increment_to_receivable": to_rece,
+    }
+
+
 def build_calc(doc: dict) -> dict:
     inc_q = diff_single_quarters(doc.get("income", []), FLOW_FIELDS)
     cf_q = diff_single_quarters(doc.get("cashflow", []), FLOW_FIELDS)
@@ -187,6 +235,9 @@ def build_calc(doc: dict) -> dict:
     roe = ratio(ttm_parent, b0.get("parent_equity"), pct=True) if ttm_parent is not None else None
 
     # 应收/存货增速 vs 营收增速(最新期同比,用第二新期作基线近似:F10 明细自带 _YOY 但我们按自算口径)
+    inc_a = incremental_analysis(bal)
+    npc_r = ratio(latest_cf.get("operate_cash_net"), latest_inc.get("netprofit"))
+    capex_r = ratio(latest_cf.get("capex_cash"), latest_cf.get("operate_cash_net"))
     return {
         "meta": doc["meta"],
         "latest": {
@@ -209,16 +260,19 @@ def build_calc(doc: dict) -> dict:
             "operate_cash_net_4q": yoy_series(cf_q, "operate_cash_net"),
             "sales_cash_4q": yoy_series(cf_q, "sales_cash"),
             "capex_4q": yoy_series(cf_q, "capex_cash"),
-            "npc_ratio": ratio(latest_cf.get("operate_cash_net"), latest_inc.get("netprofit")),
+            "npc_ratio": npc_r,
             "cash_ratio": ratio(latest_cf.get("sales_cash"), latest_inc.get("revenue")),
-            "capex_vs_ocf": ratio(latest_cf.get("capex_cash"), latest_cf.get("operate_cash_net")),
+            "capex_vs_ocf": capex_r,
             "fx_effect": latest_cf.get("fx_effect"),
         },
         "health": balance_deriv(bal),  # 体检报告(资产负债表)
         "techniques": {  # 衍生手法
-            "incremental": incremental_analysis(bal),
+            "incremental": inc_a,
             "placement_events": placement_detect(bal),
         },
+        "stress_decompress": stress_decompress(
+            bal, npc_r, latest_cf.get("operate_cash_net"), inc_a),
+        "phase": phase_typing(capex_r, inc_a),
         "snapshot_3p": {  # 资产负债表三时点快照(最新/上季/最老期)
             f["period"] if f.get("period") else f"t{i}": {
                 k: f.get(k) for k in SNAPSHOT_FIELDS
@@ -291,6 +345,17 @@ def card_markdown(c: dict) -> str:
                   f"- 流动比率 {fmt(h['current_ratio'],'',2)} | 速动比率 {fmt(h['quick_ratio'],'',2)}(口径:扣存货+合同资产+预付,与同花顺对齐)",
                   f"- 合同负债 **{fmt((c['raw']['balance'][0] or {}).get('contract_liab'))}** | 合同资产 {fmt((c['raw']['balance'][0] or {}).get('contract_asset'))} | 在建工程/固定资产 {fmt(h['cip_to_fixed_pct'],'%',1)}",
                   f"- 商誉:{fmt(h['goodwill'])}", ""]
+
+    sd = c.get("stress_decompress") or {}
+    if sd.get("triggered"):
+        ev = " | ".join(f"{'✅' if v else '❌'}{k.split('(')[0]}" for k, v in sd["evidence"].items())
+        lines += [f"- **难看解压:{sd['kind']}**({ev})",
+                  f"  - 三证齐备=为未来难看(产能弹性,投资上往往是折扣价);≤1证=为生存难看", ""]
+    ph = c.get("phase") or {}
+    if ph:
+        lines += [f"- **分型:{ph['phase']}** | 资本开支/经营净额 {fmt(ph['capex_vs_ocf'],'×',2)} | "
+                  f"增量资金去向:产能 {fmt(ph['increment_to_capacity'])} vs 应收 {fmt(ph['increment_to_receivable'])}",
+                  f"  - 投入期价值=未来产能释放(验收点:转固后毛利率+订单);收获期价值=当期兑现(验证点:增速持续性)", ""]
 
     t = c["techniques"]
     if t["placement_events"]:
