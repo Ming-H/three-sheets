@@ -2,7 +2,7 @@
 """three-sheets fetch · 东财 F10 三接口取数(免费/无鉴权/无额度)
 
 一次拉近 8 个报告期,输出统一 JSON(单位:亿元)。字段映射契约见
-../references/field-checklist.md(字段名 2026-12-03 用 300432 实测核对)。
+../references/field-checklist.md(字段名 2026-12-03 多标的实测核对)。
 
     python3 fetch.py --code 300432 [--output out.json]
 """

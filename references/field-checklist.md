@@ -1,7 +1,7 @@
 # 字段字典 · F10 接口映射 × 健康尺度
 
 > 本文件是 scripts/ 取数与 Claude 判读的公共契约。字段名以东财 F10 官方接口为准
-> (2026-12-03 用 300432 实测逐字段核对,与同花顺 F10 导出 xls 完全一致)。
+> (2026-12-03 多标的实测逐字段核对,与同花顺 F10 导出数据完全一致)。
 > 三个接口均为免费、无鉴权、无额度:
 > `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_F10_FINANCE_XXX&...`
 
@@ -13,7 +13,7 @@ RPT_F10_FINANCE_GINCOME    利润表
 RPT_F10_FINANCE_GCASHFLOW  现金流量表(注意:销售收现字段名是 SALES_SERVICES)
 
 公共参数:
-  filter=(SECUCODE="300432.SH")        北交所后缀 .BJ,深市 .SZ
+  filter=(SECUCODE="300432.SZ")        北交所后缀 .BJ,深市 .SZ
   sortColumns=REPORT_DATE&sortTypes=-1  按报告期倒序
   pageSize=8                            一次拉近 8 期(够差分 7 个单季+同比对照)
   source=HSF10&client=PC
@@ -64,18 +64,6 @@ RPT_F10_FINANCE_GCASHFLOW  现金流量表(注意:销售收现字段名是 SALES
 | 资产总计 / 负债合计 / 归母权益 | `TOTAL_ASSETS` / `TOTAL_LIABILITIES` / `TOTAL_PARENT_EQUITY` | 有息负债率=有息/TOTAL_ASSETS |
 
 每张表明细字段均自带 `*_YOY` 同比后缀字段,可直接引用做交叉验证。
-
-## 同花顺 xls 通道行名映射(parse_xls.py 消费)
-
-| 标准名 | xls 行名(去空格后) |
-|---|---|
-| 营业收入 / 营业成本 | `营业收入` / `营业成本` |
-| 归母 / 扣非 | `归属于母公司普通股股东的净利润` / `归属于母公司普通股股东的扣除非经常性损益的净利润` |
-| 销售收现 / 经营净额 | `销售商品、提供劳务收到的现金` / `经营活动产生的现金流量净额` |
-| 资本开支 | `购建固定资产、无形资产及其他长期资产所支付的现金` |
-| 货币资金 / 短借 / 一年内到期 / 长借 | `货币资金` / `短期借款` / `一年内到期的非流动负债` / `长期借款` |
-| 应收 / 存货 / 合同负债 | `应收账款` / `存货` / `合同负债` |
-| 未分配利润 / 资本公积 / 股本 | `未分配利润` / `资本公积` / `股本` |
 
 ## 健康尺度速查(判读时 Claude 引用)
 
